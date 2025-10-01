@@ -25,6 +25,16 @@ async function verify(headers: Headers, raw: string, secret: string) {
 const fmtHM=(m:number)=>{const h=Math.floor(m/60),mm=m%60;return h?(mm?`${h}시간 ${mm}분`:`${h}시간`):`${mm}분`;};
 const pad2=(n:number)=>String(n).padStart(2,"0");
 
+/* 0값 단위는 생략해서 한국어 기간 문자열 생성 */
+function fmtDurationKo(days:number,hours:number,mins:number){
+  const parts:string[]=[];
+  if (days>0) parts.push(`${days}일`);
+  if (hours>0) parts.push(`${hours}시간`);
+  if (mins>0) parts.push(`${mins}분`);
+  if (parts.length===0) return "0분";
+  return parts.join(" ");
+}
+
 /* ───────── 계산 ───────── */
 function validateDuration(p:{days:number,hours:number,mins:number}) {
   const {days,hours,mins}=p;
@@ -68,10 +78,10 @@ function inputView(){
     title:{type:"plain_text",text:"주차권 계산"},
     submit:{type:"plain_text",text:"계산"}, close:{type:"plain_text",text:"취소"},
     blocks:[
-      {type:"section", text:{type:"mrkdwn", text:"*주차 기간을 입력하세요.*\n예) `3일 12시간 23분` → 아래 칸에 각각 숫자만 입력"}},
-      {type:"input", block_id:"d_days",
-        element:{type:"plain_text_input", action_id:"days", placeholder:{type:"plain_text", text:"정수 (예: 0, 1, 2…)" }},
-        label:{type:"plain_text", text:"일(days)"}},
+      {type:"section", text:{type:"mrkdwn", text:"*주차 기간을 입력하세요.*\n예) `3일 12시간 23분` 또는 `2시간 30분`(일 생략 가능) — 숫자만 입력"}},
+      {type:"input", block_id:"d_days", optional: true,
+        element:{type:"plain_text_input", action_id:"days", placeholder:{type:"plain_text", text:"정수 (미입력 시 0일)" }},
+        label:{type:"plain_text", text:"일(days, 선택)"}},
       {type:"input", block_id:"d_hours",
         element:{type:"plain_text_input", action_id:"hours", placeholder:{type:"plain_text", text:"0–23" }},
         label:{type:"plain_text", text:"시간(hours)"}},
@@ -125,14 +135,18 @@ export default async function handler(req: Request) {
     // (2) 모달 제출(기간 입력) → 결과 교체 + 로그
     if (payload.type === "view_submission" && payload.view?.callback_id === "parking_calc_duration_submit"){
       const v:any = payload.view.state.values || {};
-      const days  = parseInt(v.d_days?.days?.value ?? "", 10);
-      const hours = parseInt(v.d_hours?.hours?.value ?? "", 10);
-      const mins  = parseInt(v.d_mins?.mins?.value ?? "", 10);
+
+      // days는 빈 값이면 0으로 처리
+      const daysRaw  = (v.d_days?.days?.value ?? "").trim();
+      const days  = daysRaw === "" ? 0 : parseInt(daysRaw, 10);
+
+      const hours = parseInt((v.d_hours?.hours?.value ?? "").trim(), 10);
+      const mins  = parseInt((v.d_mins?.mins?.value ?? "").trim(), 10);
       const weekendOnly = !!(v.we?.we?.selected_options && v.we.we.selected_options.length);
 
       const err = validateDuration({days,hours,mins});
       if (err){
-        await logMsg(`:x: 계산 실패 by <@${payload.user?.id}> — ${err} | 입력: ${days}d ${hours}h ${mins}m (WE:${weekendOnly})`);
+        await logMsg(`:x: 계산 실패 by <@${payload.user?.id}> — ${err} | 입력: ${fmtDurationKo(days,hours,mins)} (WE:${weekendOnly ? "Y":"N"})`);
         return json({ response_action:"update", view: resultView(`❗ ${err}`) });
       }
 
@@ -140,7 +154,7 @@ export default async function handler(req: Request) {
       const r = calcByDuration(total, weekendOnly);
 
       // 자동 로그(계산 제출)
-      const pretty = `${days}일 ${hours}시간 ${mins}분`;
+      const pretty = fmtDurationKo(days,hours,mins);
       const logRes = await logMsg(`📝 계산 제출 by <@${payload.user?.id}> — ${pretty} (WE:${weekendOnly ? "Y":"N"}) | ${r.total}분, ${r.tickets}장${r.badge||""}`);
       const thread_ts = logRes && (logRes as any).ts;
 
@@ -160,7 +174,7 @@ export default async function handler(req: Request) {
         try{
           const data = JSON.parse(act.value || "{}");
           const user = payload.user?.id;
-          const pretty = `${data.days}일 ${data.hours}시간 ${data.mins}분`;
+          const pretty = fmtDurationKo(data.days, data.hours, data.mins);
           await slack("chat.postMessage", {
             channel: LOG_CH,
             text: `✅ 등록 완료 by <@${user}> — ${pretty} (WE:${data.weekendOnly ? "Y":"N"}) | ${data.total}분, ${data.tickets}장${data.badge||""}`,
